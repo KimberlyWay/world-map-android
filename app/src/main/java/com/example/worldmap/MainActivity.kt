@@ -93,6 +93,9 @@ class MainActivity : Activity() {
     private fun setUpMap() {
         mapView.settings.javaScriptEnabled = true
         mapView.settings.domStorageEnabled = true
+        // Карта управляется касаниями. Без этого страница перехватывает ввод у строки поиска.
+        mapView.isFocusable = false
+        mapView.isFocusableInTouchMode = false
         mapView.setBackgroundColor(0xFF111113.toInt())
         // Через этот объект страница карты вызывает код приложения.
         mapView.addJavascriptInterface(MapBridge(), "Android")
