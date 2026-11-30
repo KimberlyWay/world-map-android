@@ -35,11 +35,14 @@ function initMap() {
     minZoom: 2,
     disableDefaultUI: true,      // свои кнопки рисует приложение
     gestureHandling: 'greedy',   // карта двигается одним пальцем
-    clickableIcons: false        // нажатие на значок тоже обрабатывает приложение
+    clickableIcons: false,       // нажатие на значок тоже обрабатывает приложение
+    keyboardShortcuts: false
   });
   map.addListener('click', function (event) {
     Android.onMapClick(event.latLng.lat(), event.latLng.lng(), map.getZoom());
   });
+  // Пользователь сдвинул карту сам — перестаём следовать за ним.
+  map.addListener('dragstart', function () { Android.onMapDragged(); });
   Android.onMapReady();
 }
 
@@ -84,6 +87,11 @@ function showPlace(lat, lng, south, west, north, east) {
   google.maps.event.addListenerOnce(map, 'idle', function () {
     if (map.getZoom() > 17) map.setZoom(17);
   });
+}
+
+// Передвинуть карту без изменения масштаба.
+function moveTo(lat, lng) {
+  map.panTo({ lat: lat, lng: lng });
 }
 
 function centerOn(lat, lng, zoom) {

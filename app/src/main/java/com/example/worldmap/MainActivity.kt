@@ -49,8 +49,11 @@ class MainActivity : Activity() {
     private var selected: Place? = null
     private var typeIndex = 0
 
-    /** Нужно ли переместить карту к пользователю, когда придут координаты. */
-    private var centerOnNextFix = true
+    /** Следует ли карта за пользователем: до тех пор, пока он сам не уйдёт в другое место. */
+    private var follow = true
+
+    /** При следующих координатах не только передвинуть карту, но и приблизить её. */
+    private var needZoom = true
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -144,6 +147,11 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun onMapDragged() {
+            mainHandler.post { follow = false }
+        }
+
+        @JavascriptInterface
         fun onMapError(reason: String) {
             mainHandler.post {
                 mapReady = false
@@ -160,15 +168,19 @@ class MainActivity : Activity() {
     private fun showMyLocation(fix: LocationFix) {
         if (!mapReady) return
         runOnMap("setMyLocation(${fix.lat}, ${fix.lon}, ${fix.accuracy})")
-        if (centerOnNextFix) {
-            centerOnNextFix = false
+        if (!follow) return
+        if (needZoom) {
+            needZoom = false
             runOnMap("centerOn(${fix.lat}, ${fix.lon}, $MY_ZOOM)")
+        } else {
+            runOnMap("moveTo(${fix.lat}, ${fix.lon})")
         }
     }
 
     /** Кнопка «Где я»: проверяет разрешение и настройки, затем показывает пользователя. */
     private fun goToMyLocation() {
-        centerOnNextFix = true
+        follow = true
+        needZoom = true
         when {
             !tracker.hasPermission() -> askLocationPermission()
             !tracker.isEnabled() -> {
@@ -246,7 +258,7 @@ class MainActivity : Activity() {
         findViewById<ImageButton>(R.id.zoomOutButton).setOnClickListener { runOnMap("zoomBy(-1)") }
         findViewById<ImageButton>(R.id.myLocationButton).setOnClickListener { goToMyLocation() }
         findViewById<ImageButton>(R.id.worldButton).setOnClickListener {
-            centerOnNextFix = false
+            follow = false
             runOnMap("showWorld()")
         }
         findViewById<ImageButton>(R.id.styleButton).setOnClickListener { chooseMapType() }
@@ -295,7 +307,7 @@ class MainActivity : Activity() {
     }
 
     private fun showFound(place: Place) {
-        centerOnNextFix = false
+        follow = false
         select(place)
         val box = place.bounds
         runOnMap(
@@ -306,7 +318,7 @@ class MainActivity : Activity() {
 
     /** Нажатие на карту: ставим метку и спрашиваем у Geocoding API, что находится в этой точке. */
     private fun describePoint(lat: Double, lon: Double, zoom: Double) {
-        centerOnNextFix = false
+        follow = false
         val pending = Place(getString(R.string.loading_place), "", lat, lon)
         select(pending)
         request(GoogleApi.reverseUrl(lat, lon)) { answer ->
