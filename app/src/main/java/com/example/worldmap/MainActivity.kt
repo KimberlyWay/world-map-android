@@ -1,44 +1,56 @@
 package com.example.worldmap
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
-import org.maplibre.android.MapLibre
-import org.maplibre.android.camera.CameraPosition
-import org.maplibre.android.camera.CameraUpdateFactory
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.maps.MapLibreMap
-import org.maplibre.android.maps.MapView
-import org.maplibre.android.maps.Style
 import java.io.IOException
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private lateinit var mapView: MapView
+    private lateinit var mapView: WebView
+    private lateinit var mapStatus: TextView
     private lateinit var searchInput: EditText
     private lateinit var progress: ProgressBar
     private lateinit var infoCard: View
     private lateinit var infoTitle: TextView
     private lateinit var infoAddress: TextView
     private lateinit var infoCoordinates: TextView
+    private lateinit var tracker: LocationTracker
 
-    private var map: MapLibreMap? = null
+    private var mapReady = false
     private var selected: Place? = null
-    private var styleIndex = 0
+    private var typeIndex = 0
+
+    /** Нужно ли переместить карту к пользователю, когда придут координаты. */
+    private var centerOnNextFix = true
 
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -49,11 +61,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Инициализация библиотеки карты обязательна до setContentView.
-        MapLibre.getInstance(this)
         setContentView(R.layout.activity_main)
 
         mapView = findViewById(R.id.mapView)
+        mapStatus = findViewById(R.id.mapStatus)
         searchInput = findViewById(R.id.searchInput)
         progress = findViewById(R.id.progress)
         infoCard = findViewById(R.id.infoCard)
@@ -61,26 +72,166 @@ class MainActivity : Activity() {
         infoAddress = findViewById(R.id.infoAddress)
         infoCoordinates = findViewById(R.id.infoCoordinates)
 
-        styleIndex = getPreferences(Context.MODE_PRIVATE)
-            .getInt(KEY_STYLE, 0)
-            .coerceIn(0, MAP_STYLES.lastIndex)
+        typeIndex = getPreferences(Context.MODE_PRIVATE)
+            .getInt(KEY_TYPE, 0)
+            .coerceIn(0, MAP_TYPES.lastIndex)
 
-        mapView.onCreate(savedInstanceState)
-        mapView.addOnDidFailLoadingMapListener {
-            Toast.makeText(this, R.string.error_map, Toast.LENGTH_LONG).show()
-        }
-        mapView.getMapAsync { readyMap ->
-            map = readyMap
-            if (savedInstanceState == null) readyMap.cameraPosition = worldCamera()
-            val margin = dp(12)
-            readyMap.uiSettings.setCompassMargins(0, dp(84), margin, 0)
-            readyMap.addOnMapClickListener { point ->
-                describePoint(point)
-                true
+        tracker = LocationTracker(this) { showMyLocation(it) }
+
+        setUpMap()
+        setUpButtons()
+
+        if (savedInstanceState == null && !tracker.hasPermission()) askLocationPermission()
+    }
+
+    // ---------- Карта ----------
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setUpMap() {
+        mapView.settings.javaScriptEnabled = true
+        mapView.settings.domStorageEnabled = true
+        mapView.setBackgroundColor(0xFF111113.toInt())
+        // Через этот объект страница карты вызывает код приложения.
+        mapView.addJavascriptInterface(MapBridge(), "Android")
+        mapView.webViewClient = object : WebViewClient() {
+            // Внешние ссылки (условия Google и т. п.) открываются в браузере, а не внутри карты.
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                openOutside(Intent(Intent.ACTION_VIEW, request.url))
+                return true
             }
-            applyStyle()
+        }
+        mapView.webChromeClient = object : WebChromeClient() {
+            // Сообщения и ошибки страницы видны в Logcat под тегом MapJS.
+            override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+                Log.d("MapJS", "${message.messageLevel()}: ${message.message()}")
+                return true
+            }
+        }
+        loadMap()
+    }
+
+    private fun loadMap() {
+        mapReady = false
+        mapStatus.setText(R.string.map_loading)
+        mapStatus.visibility = View.VISIBLE
+        val html = assets.open("map.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            .replace("__API_KEY__", ApiKeys.GOOGLE_MAPS)
+        // Базовый адрес даёт странице защищённое происхождение (https).
+        mapView.loadDataWithBaseURL(PAGE_URL, html, "text/html", "UTF-8", null)
+    }
+
+    /** Выполнить функцию на странице карты. Передаются только числа и фиксированные строки. */
+    private fun runOnMap(script: String) {
+        if (mapReady) mapView.evaluateJavascript(script, null)
+    }
+
+    /** Методы вызываются из JavaScript в фоновом потоке, поэтому переходим в главный. */
+    private inner class MapBridge {
+        @JavascriptInterface
+        fun onMapReady() {
+            mainHandler.post {
+                mapReady = true
+                mapStatus.visibility = View.GONE
+                runOnMap("setMapType('${MAP_TYPES[typeIndex].id}')")
+                selected?.let { runOnMap("showPin(${it.lat}, ${it.lon})") }
+                tracker.last?.let { showMyLocation(it) }
+            }
         }
 
+        @JavascriptInterface
+        fun onMapClick(lat: Double, lon: Double, zoom: Double) {
+            mainHandler.post { describePoint(lat, lon, zoom) }
+        }
+
+        @JavascriptInterface
+        fun onMapError(reason: String) {
+            mainHandler.post {
+                mapReady = false
+                mapStatus.setText(
+                    if (reason == "auth") R.string.error_key else R.string.error_map
+                )
+                mapStatus.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    // ---------- Моё местоположение ----------
+
+    private fun showMyLocation(fix: LocationFix) {
+        if (!mapReady) return
+        runOnMap("setMyLocation(${fix.lat}, ${fix.lon}, ${fix.accuracy})")
+        if (centerOnNextFix) {
+            centerOnNextFix = false
+            runOnMap("centerOn(${fix.lat}, ${fix.lon}, $MY_ZOOM)")
+        }
+    }
+
+    /** Кнопка «Где я»: проверяет разрешение и настройки, затем показывает пользователя. */
+    private fun goToMyLocation() {
+        centerOnNextFix = true
+        when {
+            !tracker.hasPermission() -> askLocationPermission()
+            !tracker.isEnabled() -> {
+                Toast.makeText(this, R.string.location_off, Toast.LENGTH_LONG).show()
+                openOutside(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            }
+            else -> {
+                tracker.start()
+                val fix = tracker.last
+                if (fix == null) {
+                    Toast.makeText(this, R.string.location_waiting, Toast.LENGTH_SHORT).show()
+                } else {
+                    showMyLocation(fix)
+                }
+            }
+        }
+    }
+
+    private fun askLocationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            requestPermissions(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ),
+                REQUEST_LOCATION
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_LOCATION || grantResults.isEmpty()) return
+        if (tracker.hasPermission()) {
+            tracker.start()
+        } else {
+            showPermissionHelp()
+        }
+    }
+
+    /** После отказа Android может больше не показывать запрос — предлагаем настройки. */
+    private fun showPermissionHelp() {
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setMessage(R.string.permission_needed)
+            .setPositiveButton(R.string.action_settings) { _, _ ->
+                openOutside(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null)
+                    )
+                )
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    // ---------- Кнопки, поиск, карточка ----------
+
+    private fun setUpButtons() {
         findViewById<ImageButton>(R.id.searchButton).setOnClickListener { search() }
         searchInput.setOnEditorActionListener { _, actionId, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
@@ -91,141 +242,136 @@ class MainActivity : Activity() {
                 false
             }
         }
-        findViewById<ImageButton>(R.id.zoomInButton).setOnClickListener {
-            map?.animateCamera(CameraUpdateFactory.zoomIn())
-        }
-        findViewById<ImageButton>(R.id.zoomOutButton).setOnClickListener {
-            map?.animateCamera(CameraUpdateFactory.zoomOut())
-        }
+        findViewById<ImageButton>(R.id.zoomInButton).setOnClickListener { runOnMap("zoomBy(1)") }
+        findViewById<ImageButton>(R.id.zoomOutButton).setOnClickListener { runOnMap("zoomBy(-1)") }
+        findViewById<ImageButton>(R.id.myLocationButton).setOnClickListener { goToMyLocation() }
         findViewById<ImageButton>(R.id.worldButton).setOnClickListener {
-            map?.animateCamera(CameraUpdateFactory.newCameraPosition(worldCamera()), ANIMATION_MS)
+            centerOnNextFix = false
+            runOnMap("showWorld()")
         }
-        findViewById<ImageButton>(R.id.styleButton).setOnClickListener { chooseStyle() }
+        findViewById<ImageButton>(R.id.styleButton).setOnClickListener { chooseMapType() }
         findViewById<ImageButton>(R.id.closeCardButton).setOnClickListener { select(null) }
         infoCoordinates.setOnClickListener { copyCoordinates() }
+        mapStatus.setOnClickListener { loadMap() }
     }
 
-    private fun worldCamera(): CameraPosition = CameraPosition.Builder()
-        .target(LatLng(30.0, 30.0))
-        .zoom(1.0)
-        .bearing(0.0)
-        .tilt(0.0)
-        .build()
-
-    private fun applyStyle() {
-        val readyMap = map ?: return
-        readyMap.setStyle(Style.Builder().fromUri(MAP_STYLES[styleIndex].url)) { style ->
-            style.useRussianLabels()
-            style.addPinLayer()
-            style.showPin(selected)
-        }
-    }
-
-    private fun chooseStyle() {
-        val titles = MAP_STYLES.map { getString(it.titleRes) }.toTypedArray()
+    private fun chooseMapType() {
+        val titles = MAP_TYPES.map { getString(it.titleRes) }.toTypedArray()
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle(R.string.style_dialog_title)
-            .setSingleChoiceItems(titles, styleIndex) { dialog, which ->
+            .setSingleChoiceItems(titles, typeIndex) { dialog, which ->
                 dialog.dismiss()
-                if (which != styleIndex) {
-                    styleIndex = which
-                    getPreferences(Context.MODE_PRIVATE).edit().putInt(KEY_STYLE, which).apply()
-                    applyStyle()
-                }
+                typeIndex = which
+                getPreferences(Context.MODE_PRIVATE).edit().putInt(KEY_TYPE, which).apply()
+                runOnMap("setMapType('${MAP_TYPES[which].id}')")
             }
             .show()
     }
 
-    /** Поиск по названию: запрос к API, затем список найденных мест. */
+    /** Поиск по названию: запрос к Places API, затем список найденных мест. */
     private fun search() {
         val query = searchInput.text.toString().trim()
         if (query.isEmpty()) return
         hideKeyboard()
-        request(GeoApi.searchUrl(query)) { body ->
-            val places = GeoApi.parseSearch(body)
+        val me = tracker.last
+        val body = GoogleApi.searchBody(query, me?.lat, me?.lon)
+        request(GoogleApi.SEARCH_URL, body, GoogleApi.SEARCH_FIELDS) { answer ->
+            val places = GoogleApi.parseSearch(answer)
             when (places.size) {
                 0 -> Toast.makeText(this, R.string.nothing_found, Toast.LENGTH_SHORT).show()
-                1 -> flyTo(places[0])
+                1 -> showFound(places[0])
                 else -> showResults(places)
             }
         }
     }
 
     private fun showResults(places: List<Place>) {
-        val titles = places.map { it.address.ifEmpty { it.name } }.toTypedArray()
+        val titles = places.map { "${it.name}\n${it.address}" }.toTypedArray()
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle(R.string.results_title)
-            .setItems(titles) { _, which -> flyTo(places[which]) }
+            .setItems(titles) { _, which -> showFound(places[which]) }
             .setNegativeButton(R.string.action_cancel, null)
             .show()
     }
 
-    private fun flyTo(place: Place) {
+    private fun showFound(place: Place) {
+        centerOnNextFix = false
         select(place)
-        map?.animateCamera(
-            CameraUpdateFactory.newLatLngZoom(LatLng(place.lat, place.lon), place.zoom),
-            ANIMATION_MS
+        val box = place.bounds
+        runOnMap(
+            "showPlace(${place.lat}, ${place.lon}, " +
+                "${box?.south}, ${box?.west}, ${box?.north}, ${box?.east})"
         )
     }
 
-    /** Нажатие на карту: ставим метку и спрашиваем у API, что находится в этой точке. */
-    private fun describePoint(point: LatLng) {
-        val zoom = map?.cameraPosition?.zoom ?: return
-        val lat = point.latitude
-        val lon = GeoApi.normalizeLon(point.longitude)
-        val pending = Place(getString(R.string.loading_place), "", lat, lon, zoom)
+    /** Нажатие на карту: ставим метку и спрашиваем у Geocoding API, что находится в этой точке. */
+    private fun describePoint(lat: Double, lon: Double, zoom: Double) {
+        centerOnNextFix = false
+        val pending = Place(getString(R.string.loading_place), "", lat, lon)
         select(pending)
-        request(GeoApi.reverseUrl(lat, lon, zoom)) { body ->
-            val found = GeoApi.parseReverse(body)
-            // Метка остаётся там, куда нажали, а не в центре найденного объекта.
+        request(GoogleApi.reverseUrl(lat, lon)) { answer ->
             select(
-                found?.copy(lat = lat, lon = lon)
+                GoogleApi.parseReverse(answer, lat, lon, zoom)
                     ?: pending.copy(name = getString(R.string.unknown_place))
             )
         }
     }
 
-    private fun request(url: String, onSuccess: (String) -> Unit) {
+    private fun request(
+        url: String,
+        body: String? = null,
+        fieldMask: String? = null,
+        onSuccess: (String) -> Unit
+    ) {
         val number = ++latestRequest
         progress.visibility = View.VISIBLE
         executor.execute {
             // Пока ждали очереди, пользователь мог нажать ещё раз: старый запрос не отправляем.
             if (number != latestRequest) return@execute
             val result = try {
-                Result.success(GeoClient.get(url))
+                Result.success(GoogleClient.request(url, body, fieldMask))
             } catch (e: IOException) {
                 Result.failure(e)
             }
             mainHandler.post {
                 if (isFinishing || number != latestRequest) return@post
                 progress.visibility = View.GONE
-                result.onSuccess(onSuccess).onFailure {
-                    if (selected?.name == getString(R.string.loading_place)) {
-                        select(selected?.copy(name = getString(R.string.unknown_place)))
-                    }
-                    Toast.makeText(this, R.string.error_network, Toast.LENGTH_SHORT).show()
-                }
+                result.onSuccess(onSuccess).onFailure { showRequestError(it) }
             }
         }
+    }
+
+    private fun showRequestError(error: Throwable) {
+        if (selected?.name == getString(R.string.loading_place)) {
+            select(selected?.copy(name = getString(R.string.unknown_place)))
+        }
+        val message = when ((error as? ApiException)?.code) {
+            429 -> R.string.error_limit
+            401, 403 -> R.string.error_key
+            null -> R.string.error_network
+            else -> R.string.error_service
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     /** Показывает карточку и метку выбранного места; null — скрывает их. */
     private fun select(place: Place?) {
         selected = place
-        map?.style?.showPin(place)
         if (place == null) {
             // Крестик на карточке отменяет и ещё не пришедший ответ.
             latestRequest++
             progress.visibility = View.GONE
             infoCard.visibility = View.GONE
+            runOnMap("clearPin()")
             return
         }
+        runOnMap("showPin(${place.lat}, ${place.lon})")
         infoCard.visibility = View.VISIBLE
         infoTitle.text = place.name
         infoAddress.text = place.address
         val showAddress = place.address.isNotEmpty() && place.address != place.name
         infoAddress.visibility = if (showAddress) View.VISIBLE else View.GONE
-        infoCoordinates.text = GeoApi.formatCoordinates(place.lat, place.lon)
+        infoCoordinates.text = GoogleApi.formatCoordinates(place.lat, place.lon)
     }
 
     private fun copyCoordinates() {
@@ -240,12 +386,18 @@ class MainActivity : Activity() {
         searchInput.clearFocus()
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+    private fun openOutside(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.error_no_app, Toast.LENGTH_SHORT).show()
+        }
+    }
 
-    // MapView должен получать все события жизненного цикла экрана.
+    // Геолокация работает только пока экран виден: так не тратится батарея.
     override fun onStart() {
         super.onStart()
-        mapView.onStart()
+        tracker.start()
     }
 
     override fun onResume() {
@@ -259,28 +411,31 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
-        mapView.onStop()
+        tracker.stop()
         super.onStop()
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        mapView.onSaveInstanceState(outState)
-    }
-
-    override fun onLowMemory() {
-        super.onLowMemory()
-        mapView.onLowMemory()
     }
 
     override fun onDestroy() {
         executor.shutdown()
-        mapView.onDestroy()
+        mapView.destroy()
         super.onDestroy()
     }
 
+    /** Вид карты: id понимает функция setMapType на странице. */
+    private class MapType(val id: String, val titleRes: Int)
+
     private companion object {
-        const val KEY_STYLE = "style"
-        const val ANIMATION_MS = 1500
+        const val PAGE_URL = "https://appassets.androidplatform.net/"
+        const val KEY_TYPE = "map_type"
+        const val REQUEST_LOCATION = 1
+        const val MY_ZOOM = 15
+
+        val MAP_TYPES = listOf(
+            MapType("roadmap", R.string.style_roadmap),
+            MapType("satellite", R.string.style_satellite),
+            MapType("hybrid", R.string.style_hybrid),
+            MapType("terrain", R.string.style_terrain),
+            MapType("dark", R.string.style_dark)
+        )
     }
 }

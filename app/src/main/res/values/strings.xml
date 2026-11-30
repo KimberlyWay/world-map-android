@@ -1,24 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Карта мира</string>
-    <string name="search_hint">Город, страна или адрес</string>
+    <string name="search_hint">Город, место или адрес</string>
     <string name="action_search">Найти</string>
     <string name="action_zoom_in">Приблизить</string>
     <string name="action_zoom_out">Отдалить</string>
+    <string name="action_my_location">Где я</string>
     <string name="action_world">Весь мир</string>
     <string name="action_style">Вид карты</string>
     <string name="action_close">Закрыть</string>
     <string name="action_cancel">Отмена</string>
+    <string name="action_settings">Настройки</string>
     <string name="style_dialog_title">Вид карты</string>
-    <string name="style_liberty">Обычная</string>
-    <string name="style_bright">Яркая</string>
-    <string name="style_positron">Светлая</string>
+    <string name="style_roadmap">Схема</string>
+    <string name="style_satellite">Спутник</string>
+    <string name="style_hybrid">Спутник с подписями</string>
+    <string name="style_terrain">Рельеф</string>
     <string name="style_dark">Тёмная</string>
     <string name="results_title">Что показать?</string>
     <string name="nothing_found">Ничего не найдено</string>
     <string name="loading_place">Определяем место…</string>
     <string name="unknown_place">Название не найдено</string>
-    <string name="error_network">Нет ответа от сервиса поиска. Проверьте интернет.</string>
-    <string name="error_map">Не удалось загрузить карту. Проверьте интернет.</string>
+    <string name="map_loading">Загружаем карту…</string>
+    <string name="error_map">Не удалось загрузить карту. Проверьте интернет и нажмите сюда.</string>
+    <string name="error_key">Google не принял ключ API.</string>
+    <string name="error_limit">Дневной лимит ключа Google исчерпан.</string>
+    <string name="error_network">Нет ответа от сервиса. Проверьте интернет.</string>
+    <string name="error_service">Сервис Google вернул ошибку.</string>
+    <string name="error_no_app">Нет приложения, чтобы это открыть.</string>
+    <string name="location_off">Включите геолокацию в настройках телефона.</string>
+    <string name="location_waiting">Определяем ваше местоположение…</string>
+    <string name="permission_needed">Чтобы показать вас на карте, разрешите приложению доступ к местоположению.</string>
     <string name="copied">Координаты скопированы</string>
 </resources>

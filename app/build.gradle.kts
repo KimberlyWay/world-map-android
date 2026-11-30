@@ -10,8 +10,8 @@ android {
         applicationId = "com.example.worldmap"
         minSdk = 21
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,10 +21,8 @@ android {
 }
 
 dependencies {
-    // Карта: открытая библиотека MapLibre. Ключ API не нужен.
-    implementation("org.maplibre.gl:android-sdk:11.13.5")
-
-    // Только для тестов: в android.jar классы org.json на JVM-тестах не работают.
+    // Сторонних библиотек в приложении нет: карта Google загружается в системном WebView.
+    // Ниже только для тестов: в android.jar классы org.json на JVM-тестах не работают.
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

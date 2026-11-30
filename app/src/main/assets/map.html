@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+  html, body, #map { height: 100%; margin: 0; padding: 0; background: #111113; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<script>
+// Эта страница рисует карту Google (Maps JavaScript API).
+// Приложение вызывает функции ниже, а страница сообщает о событиях через объект Android.
+
+var map, placeMarker, myMarker, myCircle;
+var WORLD = { lat: 30, lng: 30 };
+
+// Тёмное оформление обычной схемы.
+var DARK_STYLE = [
+  { elementType: 'geometry', stylers: [{ color: '#212226' }] },
+  { elementType: 'labels.text.fill', stylers: [{ color: '#b0b3b8' }] },
+  { elementType: 'labels.text.stroke', stylers: [{ color: '#17181b' }] },
+  { featureType: 'administrative', elementType: 'geometry.stroke', stylers: [{ color: '#5f6368' }] },
+  { featureType: 'poi.park', elementType: 'geometry', stylers: [{ color: '#1e2b22' }] },
+  { featureType: 'road', elementType: 'geometry', stylers: [{ color: '#3a3b40' }] },
+  { featureType: 'road.highway', elementType: 'geometry', stylers: [{ color: '#55575e' }] },
+  { featureType: 'water', elementType: 'geometry', stylers: [{ color: '#0e1a2b' }] }
+];
+
+function initMap() {
+  map = new google.maps.Map(document.getElementById('map'), {
+    center: WORLD,
+    zoom: 2,
+    minZoom: 2,
+    disableDefaultUI: true,      // свои кнопки рисует приложение
+    gestureHandling: 'greedy',   // карта двигается одним пальцем
+    clickableIcons: false        // нажатие на значок тоже обрабатывает приложение
+  });
+  map.addListener('click', function (event) {
+    Android.onMapClick(event.latLng.lat(), event.latLng.lng(), map.getZoom());
+  });
+  Android.onMapReady();
+}
+
+function setMapType(type) {
+  if (type === 'dark') {
+    map.setMapTypeId('roadmap');
+    map.setOptions({ styles: DARK_STYLE });
+  } else {
+    map.setOptions({ styles: [] });
+    map.setMapTypeId(type);
+  }
+}
+
+function zoomBy(delta) {
+  map.setZoom(map.getZoom() + delta);
+}
+
+function showWorld() {
+  map.setZoom(2);
+  map.panTo(WORLD);
+}
+
+// Красная метка выбранного места.
+function showPin(lat, lng) {
+  if (!placeMarker) placeMarker = new google.maps.Marker();
+  placeMarker.setPosition({ lat: lat, lng: lng });
+  placeMarker.setMap(map);
+}
+
+function clearPin() {
+  if (placeMarker) placeMarker.setMap(null);
+}
+
+// Показать найденное место: приблизить так, чтобы объект поместился на экране.
+function showPlace(lat, lng, south, west, north, east) {
+  showPin(lat, lng);
+  if (south === null) {
+    centerOn(lat, lng, 15);
+    return;
+  }
+  map.fitBounds({ south: south, west: west, north: north, east: east });
+  google.maps.event.addListenerOnce(map, 'idle', function () {
+    if (map.getZoom() > 17) map.setZoom(17);
+  });
+}
+
+function centerOn(lat, lng, zoom) {
+  map.setZoom(zoom);
+  map.panTo({ lat: lat, lng: lng });
+}
+
+// Синяя точка «я здесь» и круг погрешности в метрах.
+function setMyLocation(lat, lng, accuracy) {
+  var position = { lat: lat, lng: lng };
+  if (!myMarker) {
+    myCircle = new google.maps.Circle({
+      map: map, clickable: false,
+      fillColor: '#1A73E8', fillOpacity: 0.15,
+      strokeColor: '#1A73E8', strokeOpacity: 0.35, strokeWeight: 1
+    });
+    myMarker = new google.maps.Marker({
+      map: map, clickable: false, zIndex: 1000,
+      icon: {
+        path: google.maps.SymbolPath.CIRCLE, scale: 9,
+        fillColor: '#1A73E8', fillOpacity: 1,
+        strokeColor: '#FFFFFF', strokeWeight: 3
+      }
+    });
+  }
+  myMarker.setPosition(position);
+  myCircle.setCenter(position);
+  myCircle.setRadius(accuracy);
+}
+
+// Google вызывает эту функцию, если ключ не принят.
+window.gm_authFailure = function () { Android.onMapError('auth'); };
+
+var script = document.createElement('script');
+script.src = 'https://maps.googleapis.com/maps/api/js?key=__API_KEY__&v=weekly&language=ru&loading=async&callback=initMap';
+script.async = true;
+script.onerror = function () { Android.onMapError('network'); };
+document.head.appendChild(script);
+</script>
+</body>
+</html>
